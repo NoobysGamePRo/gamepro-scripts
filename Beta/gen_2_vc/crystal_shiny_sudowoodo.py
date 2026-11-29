@@ -13,28 +13,52 @@ How it works:
   This Python version uses avg_rgb comparison on the battle sprite region.
 
 Setup:
-  - Save on Route 36, standing directly in front of the odd tree (Sudowoodo),
-    with the SquirtBottle in your bag.
+  - Save on Route 36, standing directly in front of (facing) the odd tree
+    (Sudowoodo), with the SquirtBottle in your Pack. Each attempt presses A at
+    the tree and answers Yes to "Use SquirtBottle?", so no menus are opened.
   - On first run, use the SquirtBottle and let the battle start, then draw a
     region over Sudowoodo's sprite.
-  - Delete calibration/crystal_shiny_sudowoodo.json to recalibrate.
+  - To recalibrate, delete crystal_shiny_sudowoodo.json from the calibration
+    folder (next to GamePRo, or %LOCALAPPDATA%\\GamePRo\\calibration if Windows
+    wouldn't allow saving next to GamePRo). The log shows which one is used.
 """
 
 import json
 import os
+import random
 import sys
 import time
 from scripts.base_script import BaseScript
 
 
+CAL_NAME = 'crystal_shiny_sudowoodo.json'
+
+
+def _writable(folder: str) -> bool:
+    try:
+        os.makedirs(folder, exist_ok=True)
+        probe = os.path.join(folder, '.write_test')
+        with open(probe, 'w') as f:
+            f.write('ok')
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
 def _cal_path() -> str:
+    """calibration/ next to GamePRo as before; if Windows won't let us write there (e.g. GamePRo is in
+    Program Files), use %LOCALAPPDATA%\\GamePRo\\calibration instead."""
     if getattr(sys, 'frozen', False):
         base = os.path.dirname(sys.executable)
     else:
         base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     cal_dir = os.path.join(base, 'calibration')
-    os.makedirs(cal_dir, exist_ok=True)
-    return os.path.join(cal_dir, 'crystal_shiny_sudowoodo.json')
+    if os.path.isfile(os.path.join(cal_dir, CAL_NAME)) or _writable(cal_dir):
+        return os.path.join(cal_dir, CAL_NAME)
+    user_dir = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'GamePRo', 'calibration')
+    os.makedirs(user_dir, exist_ok=True)
+    return os.path.join(user_dir, CAL_NAME)
 
 
 class CrystalShinySudowoodo(BaseScript):
@@ -44,15 +68,12 @@ class CrystalShinySudowoodo(BaseScript):
     # ── Timing (seconds) ─────────────────────────────────────────────────────
     SOFT_RESET_WAIT    = 5.0    # after Z reset for VC to reload
     MENU_A_DELAY       = 1.4    # between A presses through title/continue
-    # Navigate menus to use SquirtBottle:
-    OPEN_MENU_DELAY    = 1.3    # after X to open menu
-    DOWN_TO_BAG_DELAY  = 1.3    # after Down to reach BAG
-    OPEN_BAG_DELAY     = 2.0    # after A to open bag
-    SELECT_ITEM_DELAY  = 2.0    # after A to select SquirtBottle
-    USE_ITEM_DELAY     = 2.5    # after A to use item
-    # A+2 to confirm use, then A: after A → 2.5s
-    CONFIRM_DELAY      = 2.5    # after A to confirm
-    INTERACT_DELAY     = 1.3    # A to interact with tree
+    # Use the SquirtBottle by pressing A at the tree, as the C++ original did:
+    # "It's a weird tree. Use SquirtBottle?" (Yes is selected) -> watering text -> "The weird tree
+    # doesn't like the SquirtBottle!" -> battle. (The first port opened the menu with X, Down, A, which in
+    # Crystal lands on POKEMON, not PACK.)
+    TREE_A_DELAYS      = (2.0, 2.5, 3.5, 1.3, 1.3, 1.3)   # after each A, from VC_Crystal_Shiny_Sudowoodo_2.0
+    JITTER             = 0.1    # up to +0.1 s random on each wait, as in the C++
     BATTLE_LOAD_WAIT   = 7.0    # wait for battle to load after interaction
     SHINY_RECHECK_WAIT = 3.0    # wait before confirming suspected shiny
 
@@ -95,28 +116,15 @@ class CrystalShinySudowoodo(BaseScript):
             for _ in range(4):
                 if stop_event.is_set(): break
                 controller.press_a()
-                if not self.wait(self.MENU_A_DELAY, stop_event): break
+                if not self.wait(self.MENU_A_DELAY + random.uniform(0, self.JITTER), stop_event): break
             if stop_event.is_set(): break
 
-            # ── Open menu and use SquirtBottle ────────────────────────────
-            # X → Down → A (bag) → A (SquirtBottle) → A (use) → A (confirm)
-            controller.press_x()
-            if not self.wait(self.OPEN_MENU_DELAY, stop_event): break
-
-            controller.press_down()
-            if not self.wait(self.DOWN_TO_BAG_DELAY, stop_event): break
-
-            controller.press_a()   # open bag
-            if not self.wait(self.OPEN_BAG_DELAY, stop_event): break
-
-            controller.press_a()   # select SquirtBottle
-            if not self.wait(self.SELECT_ITEM_DELAY, stop_event): break
-
-            controller.press_a()   # use
-            if not self.wait(self.USE_ITEM_DELAY, stop_event): break
-
-            controller.press_a()   # confirm target (odd tree)
-            if not self.wait(self.CONFIRM_DELAY, stop_event): break
+            # ── Press A at the tree: use SquirtBottle (Yes) and through the text ──
+            for delay in self.TREE_A_DELAYS:
+                if stop_event.is_set(): break
+                controller.press_a()
+                if not self.wait(delay + random.uniform(0, self.JITTER), stop_event): break
+            if stop_event.is_set(): break
 
             # ── Battle loads ──────────────────────────────────────────────
             if not self.wait(self.BATTLE_LOAD_WAIT, stop_event): break
@@ -181,7 +189,7 @@ class CrystalShinySudowoodo(BaseScript):
         r, g, b = self.avg_rgb(frame, x, y, w, h)
         log(f"Sudowoodo baseline — R:{r:.1f}  G:{g:.1f}  B:{b:.1f}")
         log("Calibration complete. Default tolerance ±15 applied.")
-        log("Edit calibration/crystal_shiny_sudowoodo.json to change 'tolerance'.")
+        log(f"Edit {_cal_path()} to change 'tolerance'.")
         return {'region': [x, y, w, h], 'baseline': [r, g, b], 'tolerance': 15}
 
     # ── Persistence ───────────────────────────────────────────────────────────
